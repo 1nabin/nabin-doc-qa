@@ -1,0 +1,152 @@
+{
+  "entities": {
+    "DocumentRecord": {
+      "title": "DocumentRecord",
+      "description": "Metadata and optional extracted text record for an uploaded document owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the authenticated user who owns this document record."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260,
+          "description": "Original filename of the uploaded document."
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "File size in bytes."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["pdf", "word", "spreadsheet", "text", "image", "audio", "video"],
+          "maxLength": 32,
+          "description": "Normalized file category."
+        },
+        "transport": {
+          "type": "string",
+          "enum": ["files-api", "inline-binary", "inline-text"],
+          "maxLength": 32,
+          "description": "How the file was attached to Gemini."
+        },
+        "geminiFileName": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Gemini Files API resource name (if uploaded via Files API)."
+        },
+        "geminiFileUri": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Gemini Files API URI (if uploaded via Files API)."
+        },
+        "geminiMimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "MIME type sent to Gemini."
+        },
+        "previewExcerpt": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Short plain-text excerpt for quick inspection."
+        },
+        "inlineTextSnippet": {
+          "type": "string",
+          "maxLength": 200000,
+          "description": "Extracted plain text for text, Word, and spreadsheet files up to 200 KB so saved records can be reopened directly."
+        },
+        "details": {
+          "type": "array",
+          "description": "Short bounded metadata labels (max 8 items)."
+        },
+        "questionCount": {
+          "type": "integer",
+          "description": "Number of user questions asked about this document."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"],
+          "maxLength": 16,
+          "description": "Lifecycle status of the record (archived is terminal)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the document record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the document record was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "sizeBytes",
+        "category",
+        "transport",
+        "geminiMimeType",
+        "details",
+        "questionCount",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessageRecord": {
+      "title": "ChatMessageRecord",
+      "description": "A single user question or Gemini grounded answer belonging to a saved DocumentRecord.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the authenticated user who owns the parent document."
+        },
+        "documentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID of the parent DocumentRecord."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "maxLength": 16,
+          "description": "Message author role."
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32000,
+          "description": "Message body text or Markdown answer."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was stored."
+        }
+      },
+      "required": ["ownerId", "documentId", "role", "content", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/documents/{docId}": {
+      "schema": { "$ref": "#/entities/DocumentRecord" },
+      "description": "Per-user uploaded document records (metadata, Gemini Files URI, and bounded text excerpts)."
+    },
+    "/documents/{docId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessageRecord" },
+      "description": "Ordered Q&A conversation history belonging to a parent DocumentRecord."
+    }
+  }
+}

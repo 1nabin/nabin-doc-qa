@@ -1,0 +1,6 @@
+{
+  "name": "Folio — Document Q&A",
+  "description": "Upload any PDF, Word document, spreadsheet, text file, or image and ask grounded questions answered strictly from the file using Google Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

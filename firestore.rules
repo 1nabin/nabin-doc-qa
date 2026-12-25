@@ -1,0 +1,218 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCategory(category) {
+      return category is string &&
+        category.size() <= 32 &&
+        category in ['pdf', 'word', 'spreadsheet', 'text', 'image', 'audio', 'video'];
+    }
+
+    function isValidTransport(transport) {
+      return transport is string &&
+        transport.size() <= 32 &&
+        transport in ['files-api', 'inline-binary', 'inline-text'];
+    }
+
+    function isValidStatus(status) {
+      return status is string &&
+        status.size() <= 16 &&
+        status in ['active', 'archived'];
+    }
+
+    function isValidDetailsList(details) {
+      return details is list &&
+        details.size() <= 8 &&
+        (details.size() == 0 || (details[0] is string && details[0].size() <= 80));
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // Validation blueprint for DocumentRecord (synchronized with firebase-blueprint.json)
+    function isValidDocumentRecord(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'name',
+          'sizeBytes',
+          'category',
+          'transport',
+          'geminiMimeType',
+          'details',
+          'questionCount',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'name',
+          'sizeBytes',
+          'category',
+          'transport',
+          'geminiFileName',
+          'geminiFileUri',
+          'geminiMimeType',
+          'previewExcerpt',
+          'inlineTextSnippet',
+          'details',
+          'questionCount',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 260 &&
+        data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 2147483648 &&
+        isValidCategory(data.category) &&
+        isValidTransport(data.transport) &&
+        data.geminiMimeType is string && data.geminiMimeType.size() >= 1 && data.geminiMimeType.size() <= 128 &&
+        isValidOptionalString(data, 'geminiFileName', 256) &&
+        isValidOptionalString(data, 'geminiFileUri', 512) &&
+        isValidOptionalString(data, 'previewExcerpt', 600) &&
+        isValidOptionalString(data, 'inlineTextSnippet', 200000) &&
+        isValidDetailsList(data.details) &&
+        data.questionCount is int && data.questionCount >= 0 && data.questionCount <= 100000 &&
+        isValidStatus(data.status) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint for ChatMessageRecord (synchronized with firebase-blueprint.json)
+    function isValidChatMessage(data, docId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'documentId',
+          'role',
+          'content',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'documentId',
+          'role',
+          'content',
+          'createdAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.documentId) &&
+        data.documentId == docId &&
+        data.role is string && data.role.size() <= 16 && data.role in ['user', 'assistant'] &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 32000 &&
+        data.createdAt is timestamp;
+    }
+
+    match /documents/{docId} {
+      allow get: if isSignedIn() &&
+        isValidId(docId) &&
+        existing().ownerId == request.auth.uid;
+
+      // Secure list query: enforces owner scoping directly on resource.data
+      allow list: if isSignedIn() &&
+        existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(docId) &&
+        isValidDocumentRecord(incoming()) &&
+        incoming().status == 'active' &&
+        incoming().questionCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      // Action-based update with validation blueprint first + terminal state locking + immutability
+      allow update: if isVerifiedUser() &&
+        isValidId(docId) &&
+        isValidDocumentRecord(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        existing().status != 'archived' &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action 1: Increment or reset question counter after Q&A or chat clear
+          (incoming().diff(existing()).affectedKeys().hasOnly(['questionCount', 'updatedAt'])) ||
+          // Action 2: Refresh/update the uploaded file record (re-attached or updated file version)
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'sizeBytes',
+            'category',
+            'transport',
+            'geminiFileName',
+            'geminiFileUri',
+            'geminiMimeType',
+            'previewExcerpt',
+            'inlineTextSnippet',
+            'details',
+            'updatedAt'
+          ])) ||
+          // Action 3: Archive record (terminal state transition)
+          (incoming().status == 'archived' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(docId) &&
+        existing().ownerId == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() &&
+          isValidId(docId) &&
+          isValidId(messageId) &&
+          existing().ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/documents/$(docId)).data.ownerId == request.auth.uid;
+
+        allow list: if isSignedIn() &&
+          isValidId(docId) &&
+          existing().ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/documents/$(docId)).data.ownerId == request.auth.uid;
+
+        // Master Gate: parent document must exist, belong to the user, and be active
+        allow create: if isVerifiedUser() &&
+          isValidId(docId) &&
+          isValidId(messageId) &&
+          isValidChatMessage(incoming(), docId) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/documents/$(docId)) &&
+          get(/databases/$(database)/documents/documents/$(docId)).data.ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/documents/$(docId)).data.status == 'active';
+
+        // Messages are append-only
+        allow update: if false;
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(docId) &&
+          isValidId(messageId) &&
+          existing().ownerId == request.auth.uid &&
+          get(/databases/$(database)/documents/documents/$(docId)).data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}
